@@ -1,0 +1,972 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UE Collision Matrix Viewer</title>
+<style>
+  /* ===== base layout ===== */
+  :root {
+    --border: #cfcfcf;
+    --grid: #b3b3b3;
+    --bg: #ffffff;
+    --fg: #222;
+    --muted: #666;
+    --head-bg: #f4f4f4;
+    --hl-bg: #ffe9a8;
+    --sel-outline: #ff0000;
+    --sel-head-bg: #ffe0e3;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 16px 50px 48px 50px;
+    font-family: "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
+    color: var(--fg);
+    background: var(--bg);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  h1 { font-size: 20px; margin: 0; }
+  .page-head { margin-bottom: 8px; display: flex; align-items: baseline; gap: 14px; }
+  .stamp { color: var(--muted); font-size: 12px; }
+  .stamp .stamp-value { font-weight: 600; color: #333; }
+
+  .matrix-wrap { overflow-x: auto; max-width: 100%; }
+  table.matrix { border-collapse: collapse; }
+  table.matrix th, table.matrix td {
+    border: 1px solid var(--grid);
+    text-align: center;
+    white-space: nowrap;
+  }
+  table.matrix th.corner {
+    background: var(--head-bg);
+    vertical-align: bottom;
+    padding: 4px 8px;
+    text-align: left;
+  }
+  table.matrix th.chead {
+    background: var(--head-bg);
+    vertical-align: bottom;
+    padding: 6px 2px;
+  }
+  table.matrix th.chead .chead-inner {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+  }
+  table.matrix th.chead .clabel {
+    writing-mode: vertical-rl;
+    transform: rotate(180deg);
+    white-space: nowrap;
+    font-weight: 600;
+  }
+  table.matrix th.chead .chip-stack {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+  }
+  table.matrix th.rhead {
+    background: var(--head-bg);
+    text-align: left;
+    padding: 4px 10px 4px 8px;
+    font-weight: 600;
+  }
+  table.matrix td.cell {
+    position: relative;
+    min-width: 30px;
+    height: 26px;
+    cursor: pointer;
+    font-weight: 700;
+    user-select: none;
+  }
+  table.matrix th.sel-head { background: var(--sel-head-bg); box-shadow: inset 0 0 0 2px var(--sel-outline); }
+  table.matrix th.hl { background: var(--hl-bg); }
+  /* selection ring and diagonal-mirror ring: ::before overlays with z-index above the
+     mismatch corner (z-index 1) so they always draw on top */
+  table.matrix td.cell.selected::before,
+  table.matrix td.cell.mirror::before {
+    content: "";
+    position: absolute; inset: 0;
+    z-index: 2; pointer-events: none;
+  }
+  table.matrix td.cell.selected::before { box-shadow: inset 0 0 0 2px var(--sel-outline); }
+  table.matrix td.cell.mirror::before { border: 2.4px dashed var(--sel-outline); }
+  table.matrix th.mirror-head { outline: 2.4px dashed var(--sel-outline); outline-offset: -2.4px; }
+
+  .chip {
+    display: inline-block;
+    box-sizing: border-box;
+    min-width: 15px;
+    height: 15px;
+    line-height: 13px;
+    padding: 0 2px;
+    font-size: 10px;
+    font-weight: 700;
+    font-family: "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
+    color: #fff;
+    background: #6b7a90;
+    border: 1px solid #59677d;
+    border-radius: 3px;
+    text-align: center;
+    vertical-align: middle;
+  }
+  /* per-method chip colors: saturated dark chips w/ white text, kept visually apart
+     from the pastel B/O/I response scheme */
+  .chip.chip-q { background: #3e86c0; border-color: #34719f; }
+  .chip.chip-p { background: #8f66c2; border-color: #7a55a8; }
+  .chip.chip-r { background: #2f9d8a; border-color: #278371; }
+  .chip.chip-n { background: #7c848c; border-color: #6a7178; }
+  .chips-inline { margin-left: 4px; white-space: nowrap; }
+  .chips-inline .chip { margin-left: 2px; }
+
+  .basis-panel {
+    margin: 10px 0 4px;
+    min-height: 114px;
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 12.5px;
+  }
+  .basis-panel .basis-empty { color: var(--muted); }
+  .basis-line { white-space: pre-wrap; margin: 1px 0; }
+  .basis-line.basis-head { font-weight: 700; margin-bottom: 3px; }
+  .basis-line.basis-area { color: var(--muted); font-size: 11.5px; margin-bottom: 3px; }
+  .basis-res, .legend-swatch {
+    display: inline-block;
+    min-width: 18px;
+    height: 18px;
+    line-height: 16px;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    font-weight: 700;
+    font-size: 12px;
+    font-family: "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
+    text-align: center;
+    vertical-align: text-bottom;
+  }
+  .basis-panel .chip { vertical-align: text-bottom; }
+  table.basis-table { border-collapse: collapse; margin-top: 4px; }
+  table.basis-table th {
+    font-weight: 400;
+    color: var(--muted);
+    font-size: 11px;
+    text-align: left;
+    border-bottom: 1px solid var(--border);
+    padding: 0 16px 2px 0;
+  }
+  table.basis-table td { padding: 3px 16px 0 0; white-space: nowrap; vertical-align: baseline; }
+  table.basis-table .chip + .chip { margin-left: 2px; }
+
+  .legend { margin: 14px 0; }
+  .footnote { margin: 0 0 14px; color: var(--muted); font-size: 12px; }
+  .footnote-list { margin: 0; padding-left: 18px; }
+  .footnote-list li { margin: 2px 0; }
+
+  /* ==== T10 VISUAL SCHEME START ==== */
+  /* 3-color response scheme (B / O / I), shared by matrix cells, basis badges and legend */
+  table.matrix td.cell.resp-block,   .basis-res.resp-block,   .legend-swatch.resp-block   { background: #f6c6c1; color: #7d1a10; }
+  table.matrix td.cell.resp-overlap, .basis-res.resp-overlap, .legend-swatch.resp-overlap { background: #fde8b0; color: #7a5600; }
+  table.matrix td.cell.resp-ignore,  .basis-res.resp-ignore,  .legend-swatch.resp-ignore  { background: #e6e9ec; color: #59636c; }
+
+  /* Object-cell decorations share one ::after overlay: the upper-triangle dim veil
+     (--dim-veil) layered over the mismatch corner (--corner). z-index 1 keeps it above
+     the background, corner and letter, but below the selection/mirror ring (::before,
+     z-index 2) so the ring keeps full brightness. inset:0 spans the padding box only, so
+     the grid border is untouched. Dim thus darkens fill + corner + letter as one group
+     without per-color dim variants, and without dimming the ring. */
+  table.matrix td.cell::after {
+    content: "";
+    position: absolute; inset: 0;
+    z-index: 1; pointer-events: none;
+    background: var(--dim-veil, linear-gradient(transparent, transparent)),
+                var(--corner, linear-gradient(transparent, transparent));
+  }
+  /* dim veil (~brightness 0.85), shared by two sources:
+       - static: the upper-triangle redundant symmetric half
+       - spotlight: while a cell is selected, every cell outside the highlighted cross
+         (.lit), across both matrices together
+     The .lit cross (selected cell's + mirror cell's rows and columns) is forced bright
+     even where it overlaps the static upper-triangle. */
+  table.matrix td.cell.dim,
+  table.matrix.spotlight td.cell:not(.lit) { --dim-veil: linear-gradient(rgba(0, 0, 0, 0.15), rgba(0, 0, 0, 0.15)); }
+  table.matrix.spotlight td.cell.lit { --dim-veil: linear-gradient(transparent, transparent); }
+  /* mismatch corner peek: top-right triangle in the overridden (stronger) declaration's
+     own response color. Legs = 8.84px x sqrt(2) = 12.5px, no outline. */
+  table.matrix td.cell.mismatch.od-block   { --corner: linear-gradient(225deg, #f6c6c1 0, #f6c6c1 8.84px, transparent 8.84px); }
+  table.matrix td.cell.mismatch.od-overlap { --corner: linear-gradient(225deg, #fde8b0 0, #fde8b0 8.84px, transparent 8.84px); }
+  table.matrix td.cell.mismatch.od-ignore  { --corner: linear-gradient(225deg, #e6e9ec 0, #e6e9ec 8.84px, transparent 8.84px); }
+
+  /* legend */
+  .legend-title { font-weight: 700; }
+  .legend-row { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; }
+  .legend-item { display: inline-flex; align-items: center; gap: 6px; }
+  .legend-sep { color: #cfcfcf; }
+  .legend-swatch.mismatch { position: relative; background: #e6e9ec; }
+  .legend-swatch.mismatch::after {
+    content: "";
+    position: absolute; inset: 0;
+    background: linear-gradient(225deg, #f6c6c1 0, #f6c6c1 7.07px, transparent 7.07px);
+  }
+  /* ==== T10 VISUAL SCHEME END ==== */
+
+  /* ===== source selection panel ===== */
+  .source-panel { margin: 8px 0 14px; }
+  .source-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 8px; }
+  .btn-primary, .btn-secondary {
+    font: inherit; font-weight: 600; padding: 7px 14px; border-radius: 5px; cursor: pointer;
+    border: 1px solid #3e86c0; background: #3e86c0; color: #fff;
+  }
+  .btn-primary:hover { background: #356f9f; }
+  .btn-secondary { background: #fff; color: #3e86c0; }
+  .btn-secondary:hover { background: #eef4fb; }
+  .source-status { color: var(--muted); font-size: 12.5px; }
+  .source-guide { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+  .source-guide code { background: #eee; padding: 1px 4px; border-radius: 3px; }
+  .source-error {
+    margin-top: 8px; padding: 9px 12px; border: 1px solid #d9534f; background: #fdecea;
+    border-radius: 4px; color: #a12820; font-size: 12.5px;
+    width: fit-content; max-width: 100%;
+  }
+  .source-fallback {
+    margin-top: 8px; padding: 8px 12px; border: 1px solid #e0b400; background: #fff8e1;
+    border-radius: 4px; color: #7a5b00; font-size: 12px;
+    width: fit-content; max-width: 100%;
+  }
+  #result[hidden] { display: none; }
+</style>
+</head>
+<body>
+  <header class="page-head">
+    <h1>UE Collision Matrix Viewer</h1>
+    <div class="stamp">파일 수정 시각: <span id="lastUpdated" class="stamp-value">-</span></div>
+  </header>
+
+  <section id="sourcePanel" class="source-panel">
+    <div class="source-controls">
+      <button id="pickBtn" type="button" class="btn-primary">DefaultEngine.ini 선택</button>
+      <button id="reloadBtn" type="button" class="btn-secondary" hidden>이전 파일 다시 불러오기</button>
+      <span id="sourceStatus" class="source-status">선택된 파일이 없습니다.</span>
+    </div>
+    <div class="source-guide">프로젝트의 <code>Config/DefaultEngine.ini</code>를 선택하면 컬리전 매트릭스가 생성됩니다.</div>
+    <div id="sourceError" class="source-error" hidden></div>
+    <div id="fallbackNote" class="source-fallback" hidden>현재 브라우저는 경로 기억(File System Access API)을 지원하지 않아 매번 파일을 다시 선택해야 합니다. Chrome 또는 Edge 사용을 권장합니다.</div>
+    <input id="fileInput" type="file" accept=".ini,text/plain" hidden>
+  </section>
+
+  <div id="result" hidden>
+  <div id="footnote" class="footnote">
+    <ul class="footnote-list">
+      <li>본 뷰어는 프로젝트 컬리전 프로필의 정적 선언만 고려하여 충돌 결과를 표기합니다.</li>
+      <li>실제 런타임 오버랩 및 시뮬레이션 히트 이벤트 발생 여부는 컴포넌트 설정에 따라 달라질 수 있습니다.</li>
+      <li>각 충돌 컴포넌트의 <code>GenerateOverlapEvents</code>와 <code>Simulation Generates Hit Events</code> 옵션 설정을 확인하세요.</li>
+    </ul>
+  </div>
+
+  <section id="legend" class="legend">
+    <div class="legend-row">
+      <span class="legend-item"><span class="legend-swatch resp-block">B</span> Block</span>
+      <span class="legend-item"><span class="legend-swatch resp-overlap">O</span> Overlap</span>
+      <span class="legend-item"><span class="legend-swatch resp-ignore">I</span> Ignore</span>
+      <span class="legend-sep">|</span>
+      <span class="legend-item"><span class="legend-swatch mismatch"></span> Asymmetric response</span>
+      <span class="legend-sep">|</span>
+      <span class="legend-item"><span class="chip chip-q">Q</span> Query</span>
+      <span class="legend-item"><span class="chip chip-p">P</span> Physics</span>
+      <span class="legend-item"><span class="chip chip-r">R</span> Probe</span>
+      <span class="legend-item"><span class="chip chip-n">N</span> NoCollision</span>
+    </div>
+  </section>
+
+  <div class="matrix-wrap"><table id="matrix" class="matrix"></table></div>
+  <div id="basisPanel" class="basis-panel"><span class="basis-empty">Select a cell to see how its final response is determined.</span></div>
+  </div>
+
+<script>
+"use strict";
+(function () {
+  // ================= constants =================
+  // Section baked at runtime: the user selects DefaultEngine.ini in the browser and this
+  // header is located, then read to EOF or the next '[...]' header (mirrors the old ps1).
+  var SECTION_HEADER = '[/Script/Engine.CollisionProfile]';
+
+  // Engine built-in channels in ECollisionChannel enum order.
+  // All built-in channels default to Block. Visibility/Camera are trace channels.
+  var BUILTIN_CHANNELS = [
+    { name: 'WorldStatic',  isTrace: false, defaultResponse: 'ECR_Block' },
+    { name: 'WorldDynamic', isTrace: false, defaultResponse: 'ECR_Block' },
+    { name: 'Pawn',         isTrace: false, defaultResponse: 'ECR_Block' },
+    { name: 'Visibility',   isTrace: true,  defaultResponse: 'ECR_Block' },
+    { name: 'Camera',       isTrace: true,  defaultResponse: 'ECR_Block' },
+    { name: 'PhysicsBody',  isTrace: false, defaultResponse: 'ECR_Block' },
+    { name: 'Vehicle',      isTrace: false, defaultResponse: 'ECR_Block' },
+    { name: 'Destructible', isTrace: false, defaultResponse: 'ECR_Block' }
+  ];
+
+  var QUERY_FAMILY = { QueryOnly: true, QueryAndPhysics: true, QueryAndProbe: true };
+
+  // ================= module-scope model =================
+  var MODEL = null;
+  var PRESETS = [];
+  var TRACE_CHANNELS = [];
+
+  // ================= infra helpers =================
+  function trimStr(s) { return (s || '').replace(/^\s+|\s+$/g, ''); }
+  function el(id) { return document.getElementById(id); }
+  // Format a file's lastModified epoch-ms as 'yyyy-MM-dd HH:mm:ss'.
+  function formatTime(ms) {
+    if (!ms) { return '-'; }
+    var d = new Date(ms);
+    function p(n) { return (n < 10 ? '0' : '') + n; }
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate())
+         + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
+  function renderStamp(ms) {
+    var e = el('lastUpdated');
+    if (e) { e.textContent = formatTime(ms); }
+  }
+
+  // ================= data pipeline (filled T4-T7) =================
+  // Split a UE struct body on top-level commas, respecting nested () and "..." quotes.
+  function splitTopLevel(s) {
+    var parts = [];
+    var depth = 0, inQ = false, cur = '';
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charAt(i);
+      if (inQ) { cur += c; if (c === '"') { inQ = false; } continue; }
+      if (c === '"') { inQ = true; cur += c; continue; }
+      if (c === '(') { depth++; cur += c; continue; }
+      if (c === ')') { depth--; cur += c; continue; }
+      if (c === ',' && depth === 0) { parts.push(cur); cur = ''; continue; }
+      cur += c;
+    }
+    parts.push(cur);
+    return parts;
+  }
+
+  // Strip a single matching outer paren pair, only when it spans the whole string.
+  function stripOuterParens(s) {
+    s = s.replace(/^\s+|\s+$/g, '');
+    if (s.length < 2 || s.charAt(0) !== '(' || s.charAt(s.length - 1) !== ')') { return s; }
+    var depth = 0, inQ = false;
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charAt(i);
+      if (inQ) { if (c === '"') { inQ = false; } continue; }
+      if (c === '"') { inQ = true; continue; }
+      if (c === '(') { depth++; }
+      else if (c === ')') { depth--; if (depth === 0 && i !== s.length - 1) { return s; } }
+    }
+    return s.substring(1, s.length - 1);
+  }
+
+  function unquote(s) {
+    if (s == null) { return ''; }
+    s = s.replace(/^\s+|\s+$/g, '');
+    if (s.length >= 2 && s.charAt(0) === '"' && s.charAt(s.length - 1) === '"') {
+      return s.substring(1, s.length - 1);
+    }
+    return s;
+  }
+
+  // Parse a braced struct "(Key=Val,Key=Val,...)" into a raw {key: rawValue} map.
+  function parseFields(bracedStr) {
+    var parts = splitTopLevel(stripOuterParens(bracedStr));
+    var obj = {};
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i];
+      var eq = p.indexOf('=');
+      if (eq < 0) { continue; }
+      obj[p.substring(0, eq).replace(/^\s+|\s+$/g, '')] = p.substring(eq + 1).replace(/^\s+|\s+$/g, '');
+    }
+    return obj;
+  }
+
+  // Parse CustomResponses "((Channel="X",Response=Y),(Channel="Z"))" -> [{channel,response}].
+  // Response omitted (e.g. (Channel="KOC_ArenaBoundary")) resolves to ECR_Block.
+  function parseCustomResponses(crStr) {
+    var out = [];
+    if (crStr == null) { return out; }
+    var t = crStr.replace(/^\s+|\s+$/g, '');
+    if (t === '') { return out; }
+    var elems = splitTopLevel(stripOuterParens(t));
+    for (var i = 0; i < elems.length; i++) {
+      var e = elems[i].replace(/^\s+|\s+$/g, '');
+      if (e === '') { continue; }
+      var f = parseFields(e);
+      if (!f['Channel']) { continue; }
+      var resp = (f['Response'] != null && f['Response'] !== '') ? f['Response'] : 'ECR_Block';
+      out.push({ channel: unquote(f['Channel']), response: resp });
+    }
+    return out;
+  }
+
+  function parseProfileEntry(valueStr) {
+    var f = parseFields(valueStr);
+    return {
+      name: unquote(f['Name'] || ''),
+      collisionEnabled: (f['CollisionEnabled'] || '').replace(/^\s+|\s+$/g, ''),
+      objectTypeName: unquote(f['ObjectTypeName'] || ''),
+      customResponses: parseCustomResponses(f['CustomResponses']),
+      bCanModify: (f['bCanModify'] || ''),
+      helpMessage: unquote(f['HelpMessage'] || '')
+    };
+  }
+
+  function parseChannelEntry(valueStr) {
+    var f = parseFields(valueStr);
+    return {
+      channelId: (f['Channel'] || '').replace(/^\s+|\s+$/g, ''),
+      defaultResponse: (f['DefaultResponse'] || 'ECR_Block').replace(/^\s+|\s+$/g, ''),
+      bTraceType: /true/i.test(f['bTraceType'] || ''),
+      name: unquote(f['Name'] || '')
+    };
+  }
+
+  function parseEditEntry(valueStr) {
+    var f = parseFields(valueStr);
+    return { name: unquote(f['Name'] || ''), customResponses: parseCustomResponses(f['CustomResponses']) };
+  }
+
+  // Parse the raw [/Script/Engine.CollisionProfile] section text into raw records.
+  // Only +Profiles / +DefaultChannelResponses / +EditProfiles are consumed;
+  // -Profiles, ProfileRedirects, CollisionChannelRedirects and the header are ignored.
+  function parseIniSection(rawText) {
+    var out = { profiles: [], channelDefs: [], editProfiles: [] };
+    var lines = String(rawText).split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].replace(/^\s+|\s+$/g, '');
+      if (line.indexOf('+Profiles=') === 0) {
+        out.profiles.push(parseProfileEntry(line.substring('+Profiles='.length)));
+      } else if (line.indexOf('+DefaultChannelResponses=') === 0) {
+        out.channelDefs.push(parseChannelEntry(line.substring('+DefaultChannelResponses='.length)));
+      } else if (line.indexOf('+EditProfiles=') === 0) {
+        out.editProfiles.push(parseEditEntry(line.substring('+EditProfiles='.length)));
+      }
+    }
+    return out;
+  }
+  // Build the domain model from raw parsed records.
+  // channels = builtin (enum order) + custom (declaration order).
+  // presets  = +Profiles (Name last-wins, first-seen order) with +EditProfiles overlaid.
+  function buildModel(parsed) {
+    var channels = [];
+    var channelByName = {};
+    for (var i = 0; i < BUILTIN_CHANNELS.length; i++) {
+      var bc = BUILTIN_CHANNELS[i];
+      var ch = { name: bc.name, isTrace: bc.isTrace, defaultResponse: bc.defaultResponse, builtin: true };
+      channels.push(ch);
+      channelByName[ch.name] = ch;
+    }
+    for (var j = 0; j < parsed.channelDefs.length; j++) {
+      var cd = parsed.channelDefs[j];
+      if (!cd.name) { continue; }
+      var cch = {
+        name: cd.name, isTrace: !!cd.bTraceType,
+        defaultResponse: cd.defaultResponse || 'ECR_Block',
+        builtin: false, channelId: cd.channelId
+      };
+      channels.push(cch);
+      channelByName[cch.name] = cch;
+    }
+
+    var presets = [];
+    var presetByName = {};
+    for (var p = 0; p < parsed.profiles.length; p++) {
+      var pr = parsed.profiles[p];
+      if (!pr.name) { continue; }
+      var responses = {};
+      for (var r = 0; r < pr.customResponses.length; r++) {
+        responses[pr.customResponses[r].channel] = pr.customResponses[r].response;
+      }
+      var rec = {
+        name: pr.name, collisionEnabled: pr.collisionEnabled,
+        objectTypeName: pr.objectTypeName, helpMessage: pr.helpMessage,
+        bCanModify: pr.bCanModify, responses: responses
+      };
+      if (presetByName[pr.name]) {
+        rec._index = presetByName[pr.name]._index;   // last-wins, keep original slot
+        presets[rec._index] = rec;
+      } else {
+        rec._index = presets.length;
+        presets.push(rec);
+      }
+      presetByName[pr.name] = rec;
+    }
+
+    for (var e = 0; e < parsed.editProfiles.length; e++) {
+      var ed = parsed.editProfiles[e];
+      var target = presetByName[ed.name];
+      if (!target) { continue; }
+      for (var c = 0; c < ed.customResponses.length; c++) {
+        target.responses[ed.customResponses[c].channel] = ed.customResponses[c].response;
+      }
+    }
+
+    for (var q = 0; q < presets.length; q++) {
+      presets[q].objectChannel = channelByName[presets[q].objectTypeName] || null;
+    }
+
+    return { channels: channels, channelByName: channelByName, presets: presets, presetByName: presetByName };
+  }
+  // Response of a preset toward a channel: explicit CustomResponses value wins,
+  // otherwise the channel's DefaultResponse is inherited.
+  function resolveResponse(preset, channel) {
+    if (!channel) { return 'ECR_Block'; }
+    var explicit = preset.responses[channel.name];
+    return (explicit != null) ? explicit : channel.defaultResponse;
+  }
+  // response strength: Ignore < Overlap < Block
+  var RESP_RANK = { ECR_Ignore: 0, ECR_Overlap: 1, ECR_Block: 2 };
+  function weaker(r1, r2) {
+    var a = RESP_RANK[r1]; if (a == null) { a = 2; }
+    var b = RESP_RANK[r2]; if (b == null) { b = 2; }
+    return (a <= b) ? r1 : r2;
+  }
+  function isQueryFamily(preset) { return QUERY_FAMILY[preset.collisionEnabled] === true; }
+
+  // display helpers (shared by renderers and basis panels)
+  function respLetter(r) { return r === 'ECR_Block' ? 'B' : (r === 'ECR_Overlap' ? 'O' : 'I'); }
+  function respClass(r) { return r === 'ECR_Block' ? 'resp-block' : (r === 'ECR_Overlap' ? 'resp-overlap' : 'resp-ignore'); }
+  // CollisionEnabled -> single-char method chips. Q=Query, P=Physics, R=Probe, N=NoCollision.
+  // Probe uses R to avoid clashing with the B (Block) response letter.
+  function enabledChips(ce) {
+    switch (ce) {
+      case 'NoCollision': return ['N'];
+      case 'QueryOnly': return ['Q'];
+      case 'PhysicsOnly': return ['P'];
+      case 'QueryAndPhysics': return ['Q', 'P'];
+      case 'ProbeOnly': return ['R'];
+      case 'QueryAndProbe': return ['Q', 'R'];
+      default: return [ce || '?'];
+    }
+  }
+  function chipsInnerHtml(ce) {
+    var chips = enabledChips(ce), s = '';
+    for (var i = 0; i < chips.length; i++) {
+      var c = chips[i];
+      var cls = 'QPRN'.indexOf(c) >= 0 ? ' chip-' + c.toLowerCase() : '';
+      s += '<span class="chip' + cls + '">' + esc(c) + '</span>';
+    }
+    return s;
+  }
+
+  // Object matrix cell: effective result between two presets.
+  // NoCollision on either side gates to Ignore; otherwise the weaker of the two
+  // directional declarations wins. mismatch flags asymmetric declarations.
+  function effectiveObjectResult(a, b) {
+    if (a.collisionEnabled === 'NoCollision' || b.collisionEnabled === 'NoCollision') {
+      return { effective: 'ECR_Ignore', aToB: 'ECR_Ignore', bToA: 'ECR_Ignore', gated: true, mismatch: false };
+    }
+    var aToB = resolveResponse(a, b.objectChannel);
+    var bToA = resolveResponse(b, a.objectChannel);
+    return { effective: weaker(aToB, bToA), aToB: aToB, bToA: bToA, gated: false, mismatch: (aToB !== bToA) };
+  }
+
+  // Trace matrix cell: the preset's response to a trace channel.
+  // Only Query-family presets can be hit by a trace; others gate to Ignore.
+  function traceCellResponse(preset, traceChannel) {
+    var declared = resolveResponse(preset, traceChannel);
+    if (!isQueryFamily(preset)) { return { response: 'ECR_Ignore', declared: declared, gated: true }; }
+    return { response: declared, declared: declared, gated: false };
+  }
+
+  // ================= rendering (filled T8-T9) =================
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, function (c) {
+      return c === '&' ? '&amp;' : (c === '<' ? '&lt;' : (c === '>' ? '&gt;' : '&quot;'));
+    });
+  }
+
+  // Integrated matrix: rows = every preset (ini order). Columns (left to right) = trace
+  // channels, then the preset-name column (row header, a separator), then every preset.
+  // Trace cells show the preset's gated trace response; object cells show the symmetric
+  // effective result. The object upper triangle (row index < col index) is dimmed as the
+  // redundant symmetric half. Column headers carry a data-colkey ('t'+trace / 'p'+preset)
+  // used for hover/selection addressing.
+  function renderMatrix() {
+    var presets = PRESETS;
+    var traces = TRACE_CHANNELS;
+    var html = '<thead><tr>';
+    for (var t = 0; t < traces.length; t++) {
+      html += '<th class="chead" data-colkey="t' + t + '"><span class="chead-inner">'
+            + '<span class="clabel">' + esc(traces[t].name) + '</span></span></th>';
+    }
+    html += '<th class="corner"></th>';
+    for (var c = 0; c < presets.length; c++) {
+      var cp = presets[c];
+      html += '<th class="chead" data-colkey="p' + c + '"><span class="chead-inner">'
+            + '<span class="chip-stack">' + chipsInnerHtml(cp.collisionEnabled) + '</span>'
+            + '<span class="clabel">' + esc(cp.name) + '</span></span></th>';
+    }
+    html += '</tr></thead><tbody>';
+    for (var r = 0; r < presets.length; r++) {
+      var rp = presets[r];
+      html += '<tr>';
+      for (var t2 = 0; t2 < traces.length; t2++) {
+        var tres = traceCellResponse(rp, traces[t2]);
+        html += '<td class="cell ' + respClass(tres.response) + '" data-kind="trace" data-row="' + r + '" data-idx="' + t2 + '" data-colkey="t' + t2 + '" title="'
+              + esc(traces[t2].name + ' / ' + rp.name) + '">' + respLetter(tres.response) + '</td>';
+      }
+      html += '<th class="rhead" data-row="' + r + '">' + esc(rp.name)
+            + '<span class="chips-inline">' + chipsInnerHtml(rp.collisionEnabled) + '</span></th>';
+      for (var c2 = 0; c2 < presets.length; c2++) {
+        var res = effectiveObjectResult(rp, presets[c2]);
+        var cls = 'cell ' + respClass(res.effective) + (r < c2 ? ' dim' : '');
+        if (res.mismatch) {
+          var overridden = (res.aToB === res.effective) ? res.bToA : res.aToB;
+          cls += ' mismatch od-' + respClass(overridden).replace('resp-', '');
+        }
+        html += '<td class="' + cls + '" data-kind="object" data-row="' + r + '" data-idx="' + c2 + '" data-colkey="p' + c2 + '" title="'
+              + esc(rp.name + ' / ' + presets[c2].name) + '">' + respLetter(res.effective) + '</td>';
+      }
+      html += '</tr>';
+    }
+    html += '</tbody>';
+    document.getElementById('matrix').innerHTML = html;
+  }
+
+  // ================= interaction (filled T11) =================
+  function closestCell(node) {
+    while (node && node.nodeType === 1) {
+      if (node.classList && node.classList.contains('cell')) { return node; }
+      node = node.parentNode;
+    }
+    return null;
+  }
+  function clearSelection(table) {
+    var prev = table.querySelectorAll('td.cell.selected, td.cell.mirror, td.cell.lit');
+    for (var i = 0; i < prev.length; i++) { prev[i].classList.remove('selected', 'mirror', 'lit'); }
+    var sh = table.querySelectorAll('th.sel-head, th.mirror-head');
+    for (var k = 0; k < sh.length; k++) { sh[k].classList.remove('sel-head', 'mirror-head'); }
+    table.classList.remove('spotlight');
+  }
+  var BASIS_EMPTY = '<span class="basis-empty">Select a cell to see how its final response is determined.</span>';
+  function resetBasis() { document.getElementById('basisPanel').innerHTML = BASIS_EMPTY; }
+  // Spotlight: light the selected cell's whole row and column (across both matrices),
+  // darken the rest. Tags every cell sharing the row (data-row) or column (data-colkey);
+  // the CSS dims the non-.lit cells while .spotlight is on the table.
+  function markLit(table, row, colkey) {
+    var rowCells = table.querySelectorAll('td.cell[data-row="' + row + '"]');
+    for (var i = 0; i < rowCells.length; i++) { rowCells[i].classList.add('lit'); }
+    var colCells = table.querySelectorAll('td.cell[data-colkey="' + colkey + '"]');
+    for (var j = 0; j < colCells.length; j++) { colCells[j].classList.add('lit'); }
+    table.classList.add('spotlight');
+  }
+  function markSelectionHeaders(table, row, colkey) {
+    var rh = table.querySelector('th.rhead[data-row="' + row + '"]');
+    var ch = table.querySelector('th.chead[data-colkey="' + colkey + '"]');
+    if (rh) { rh.classList.add('sel-head'); }
+    if (ch) { ch.classList.add('sel-head'); }
+  }
+  // Diagonal mirror of an object cell (r,c) -> (c,r): dashed ring on the mirror cell and
+  // its row/column headers. The caller also markLit()s the mirror's row/column so both
+  // crosses are highlighted. Not for diagonal/trace cells.
+  function markMirror(table, row, col) {
+    var mc = table.querySelector('td.cell[data-kind="object"][data-row="' + col + '"][data-idx="' + row + '"]');
+    var rh = table.querySelector('th.rhead[data-row="' + col + '"]');
+    var ch = table.querySelector('th.chead[data-colkey="p' + row + '"]');
+    if (mc) { mc.classList.add('mirror'); }
+    if (rh) { rh.classList.add('mirror-head'); }
+    if (ch) { ch.classList.add('mirror-head'); }
+  }
+  function clearHeaderHighlight(table) {
+    var hs = table.querySelectorAll('th.hl');
+    for (var i = 0; i < hs.length; i++) { hs[i].classList.remove('hl'); }
+  }
+  function highlightHeaders(table, row, colkey) {
+    clearHeaderHighlight(table);
+    var rh = table.querySelector('th.rhead[data-row="' + row + '"]');
+    var ch = table.querySelector('th.chead[data-colkey="' + colkey + '"]');
+    if (rh) { rh.classList.add('hl'); }
+    if (ch) { ch.classList.add('hl'); }
+  }
+
+  // Basis panel, matrix-notation table form: chips and B/O/I badges reuse the matrix
+  // visual language, no arrows. Header = <row> x <col> + effective-result badge, then a
+  // mini table (preset | setup | ObjectType | target channel | response).
+  function respBadge(r) { return '<span class="basis-res ' + respClass(r) + '">' + respLetter(r) + '</span>'; }
+  function basisHead(area, rowName, colName, result) {
+    return '<div class="basis-line basis-area">' + area + '</div>'
+         + '<div class="basis-line basis-head">' + esc(rowName) + ' × ' + esc(colName) + ' ' + respBadge(result) + '</div>';
+  }
+  // One table row: the preset's setup plus its (gate-applied) response to targetChannel.
+  function basisRow(preset, targetChannel, response) {
+    return '<tr><td>' + esc(preset.name) + '</td>'
+         + '<td>' + chipsInnerHtml(preset.collisionEnabled) + '</td>'
+         + '<td>' + esc(preset.objectTypeName) + '</td>'
+         + '<td>' + esc(targetChannel) + '</td>'
+         + '<td>' + respBadge(response) + '</td></tr>';
+  }
+  var BASIS_TABLE_HEAD = '<tr><th>Preset</th><th>Collision</th><th>ObjectType</th><th>Target Channel</th><th>Response</th></tr>';
+
+  // Object basis: two rows (row preset first), each responding to the other's ObjectType.
+  function renderObjectBasis(rIdx, cIdx) {
+    var a = PRESETS[rIdx], b = PRESETS[cIdx];
+    var res = effectiveObjectResult(a, b);
+    document.getElementById('basisPanel').innerHTML =
+        basisHead('Preset × Preset', a.name, b.name, res.effective)
+      + '<table class="basis-table">' + BASIS_TABLE_HEAD
+      + basisRow(a, b.objectTypeName, res.aToB)
+      + basisRow(b, a.objectTypeName, res.bToA)
+      + '</table>';
+  }
+
+  // Trace basis: one row, the preset responding to the trace channel (Query gating applied).
+  // presetIdx = preset (row), channelIdx = trace channel (the clicked trace cell).
+  function renderTraceBasis(presetIdx, channelIdx) {
+    var p = PRESETS[presetIdx], ch = TRACE_CHANNELS[channelIdx];
+    var res = traceCellResponse(p, ch);
+    document.getElementById('basisPanel').innerHTML =
+        basisHead('Preset × Trace', p.name, ch.name, res.response)
+      + '<table class="basis-table">' + BASIS_TABLE_HEAD
+      + basisRow(p, ch.name, res.response)
+      + '</table>';
+  }
+
+  function bindMatrix(table) {
+    if (!table) { return; }
+    table.addEventListener('click', function (ev) {
+      var cell = closestCell(ev.target);
+      if (!cell) { return; }
+      // Re-clicking the selected cell toggles the selection off.
+      if (cell.classList.contains('selected')) { clearSelection(table); resetBasis(); return; }
+      clearSelection(table);
+      cell.classList.add('selected');
+      var r = parseInt(cell.getAttribute('data-row'), 10);
+      var idx = parseInt(cell.getAttribute('data-idx'), 10);
+      var colkey = cell.getAttribute('data-colkey');
+      var kind = cell.getAttribute('data-kind');
+      markSelectionHeaders(table, r, colkey);
+      markLit(table, r, colkey);
+      if (kind === 'object' && r !== idx) { markMirror(table, r, idx); markLit(table, idx, 'p' + r); }
+      if (kind === 'object') { renderObjectBasis(r, idx); } else { renderTraceBasis(r, idx); }
+    });
+    table.addEventListener('mouseover', function (ev) {
+      var cell = closestCell(ev.target);
+      if (!cell) { return; }
+      highlightHeaders(table, cell.getAttribute('data-row'), cell.getAttribute('data-colkey'));
+    });
+    table.addEventListener('mouseleave', function () { clearHeaderHighlight(table); });
+  }
+
+  // Cell click drives the basis panels (no separate query UI); hover highlights headers.
+  function wireInteraction() {
+    var table = document.getElementById('matrix');
+    bindMatrix(table);
+    // Clicking outside the matrix (and outside the basis panel) clears the selection.
+    var basis = document.getElementById('basisPanel');
+    document.addEventListener('click', function (ev) {
+      if (table.contains(ev.target) || (basis && basis.contains(ev.target))) { return; }
+      clearSelection(table);
+      resetBasis();
+    });
+  }
+
+  // ================= source loading (runtime ini selection) =================
+  var DB_NAME = 'collisionMatrixViewer';
+  var STORE = 'handles';
+  var HANDLE_KEY = 'lastIniFile';        // FileSystemFileHandle (FSA only) -> live reload
+  var CONTENT_KEY = 'lastIniContent';    // last-loaded {text,name,modified} -> auto-render
+  var FSA = (typeof window.showOpenFilePicker === 'function');   // File System Access API
+  var WIRED = false;                     // matrix interaction wired once
+  var LIVE_LOADED = false;               // a live (non-cache) load has rendered this session
+
+  // ---- tiny IndexedDB wrapper: persist a handle + last content across sessions ----
+  function idbOpen() {
+    return new Promise(function (resolve, reject) {
+      var req = indexedDB.open(DB_NAME, 1);
+      req.onupgradeneeded = function () { req.result.createObjectStore(STORE); };
+      req.onsuccess = function () { resolve(req.result); };
+      req.onerror = function () { reject(req.error); };
+    });
+  }
+  function idbPut(key, val) {
+    return idbOpen().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction(STORE, 'readwrite');
+        tx.objectStore(STORE).put(val, key);
+        tx.oncomplete = function () { db.close(); resolve(); };
+        tx.onerror = function () { db.close(); reject(tx.error); };
+      });
+    });
+  }
+  function idbGet(key) {
+    return idbOpen().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction(STORE, 'readonly');
+        var r = tx.objectStore(STORE).get(key);
+        r.onsuccess = function () { db.close(); resolve(r.result); };
+        r.onerror = function () { db.close(); reject(r.error); };
+      });
+    });
+  }
+
+  // ---- source-panel UI helpers ----
+  function setStatus(msg) { var e = el('sourceStatus'); if (e) { e.textContent = msg; } }
+  function showError(msg) { var e = el('sourceError'); if (e) { e.textContent = msg; e.hidden = false; } }
+  function clearError() { var e = el('sourceError'); if (e) { e.hidden = true; e.textContent = ''; } }
+  function showReloadButton() {
+    var b = el('reloadBtn');
+    if (b) { b.hidden = false; }
+  }
+
+  // Extract the collision-profile section from a full ini file (header -> next '[...]' / EOF).
+  function extractSection(fullText) {
+    var lines = String(fullText).split(/\r?\n/);
+    var start = -1;
+    for (var i = 0; i < lines.length; i++) {
+      if (trimStr(lines[i]) === SECTION_HEADER) { start = i; break; }
+    }
+    if (start < 0) { return null; }
+    var end = lines.length;
+    for (var j = start + 1; j < lines.length; j++) {
+      var t = lines[j].replace(/^\s+/, '');
+      if (t.charAt(0) === '[' && t.indexOf(']') >= 0) { end = j; break; }
+    }
+    return lines.slice(start, end).join('\n');
+  }
+
+  // Parse + build model + render from a full ini text. Returns true on success.
+  // fromCache=true renders a previously cached copy (marks the status as cached, does not
+  // re-cache); a fresh load stores the content so the next page open can auto-render it.
+  function applyIniText(fullText, label, modifiedMs, fromCache) {
+    var section = extractSection(fullText);
+    if (!section) {
+      if (!fromCache) {
+        showError(SECTION_HEADER + ' 섹션을 파일에서 찾지 못했습니다. DefaultEngine.ini가 맞는지 확인하세요.');
+      }
+      return false;
+    }
+    var parsed = parseIniSection(section);
+    MODEL = buildModel(parsed);
+    PRESETS = MODEL.presets;
+    TRACE_CHANNELS = MODEL.channels.filter(function (c) { return c.isTrace; });
+    renderMatrix();
+    if (!WIRED) { wireInteraction(); WIRED = true; }
+    clearError();
+    renderStamp(modifiedMs);
+    var summary = '(프로파일 ' + PRESETS.length + '개, 커스텀 채널 '
+                + (MODEL.channels.length - BUILTIN_CHANNELS.length) + '개)';
+    if (fromCache) {
+      setStatus('이전 파일: ' + label + '  ' + summary
+              + '  — 캐시된 내용입니다. 파일 변경을 반영하려면 [이전 파일 다시 불러오기]');
+    } else {
+      LIVE_LOADED = true;
+      setStatus('현재 파일: ' + label + '  ' + summary);
+      idbPut(CONTENT_KEY, { text: fullText, name: label, modified: modifiedMs || 0 }).catch(function () {});
+    }
+    var res = el('result'); if (res) { res.hidden = false; }
+    return true;
+  }
+
+  // Read a FileSystemFileHandle, apply it, and (optionally) persist for next session.
+  function readAndApply(handle, persist) {
+    return handle.getFile().then(function (file) {
+      return file.text().then(function (text) {
+        var ok = applyIniText(text, file.name, file.lastModified, false);
+        if (ok && persist) {
+          idbPut(HANDLE_KEY, handle).catch(function () {});
+          showReloadButton();
+        }
+        return ok;
+      });
+    });
+  }
+
+  // Open the native picker (File System Access API), reopening at the cached folder.
+  function pickViaFSA() {
+    var baseOpts = {
+      types: [{ description: 'Unreal Engine ini', accept: { 'text/plain': ['.ini'] } }],
+      excludeAcceptAllOption: false, multiple: false
+    };
+    return idbGet(HANDLE_KEY).then(function (cached) {
+      var opts = Object.assign({}, baseOpts);
+      if (cached) { opts.startIn = cached; }   // reopen in the cached file's folder
+      return window.showOpenFilePicker(opts).catch(function (err) {
+        if (err && err.name === 'AbortError') { throw err; }
+        return window.showOpenFilePicker(baseOpts);   // stale startIn: retry without it
+      });
+    }).then(function (handles) {
+      return readAndApply(handles[0], true);
+    }).catch(function (err) {
+      if (err && err.name === 'AbortError') { return; }   // user canceled: no-op
+      showError('파일 열기에 실패했습니다: ' + (err && err.message ? err.message : err));
+    });
+  }
+
+  function pickFile() {
+    clearError();
+    if (FSA) { pickViaFSA(); }
+    else { el('fileInput').click(); }
+  }
+
+  // Re-open the previously selected file (a click is required to (re)grant permission).
+  function reloadLast() {
+    clearError();
+    idbGet(HANDLE_KEY).then(function (handle) {
+      if (!handle) { showError('이전에 선택한 파일 정보가 없습니다.'); return; }
+      return handle.requestPermission({ mode: 'read' }).then(function (perm) {
+        if (perm !== 'granted') { showError('파일 접근 권한이 거부되었습니다.'); return; }
+        return readAndApply(handle, true);
+      });
+    }).catch(function (err) {
+      showError('이전 파일을 불러오지 못했습니다: ' + (err && err.message ? err.message : err));
+    });
+  }
+
+  // On load: instantly re-render the last-used ini from cached content (no click, no file
+  // permission needed). Skipped if a live load already won the race (see LIVE_LOADED).
+  function restoreCachedView() {
+    idbGet(CONTENT_KEY).then(function (c) {
+      if (c && c.text && !LIVE_LOADED) { applyIniText(c.text, c.name, c.modified, true); }
+    }).catch(function () {});
+  }
+
+  // Expose the one-click live reload. If the OS still grants read permission (typically the
+  // same session), refresh silently; otherwise the button does a permission-gated reload.
+  // requestPermission() needs a user gesture, so a fresh session cannot auto-read the live
+  // file: that is the browser's security model, not a limitation of this page.
+  function setupReload() {
+    if (!FSA) { var fn = el('fallbackNote'); if (fn) { fn.hidden = false; } return; }
+    idbGet(HANDLE_KEY).then(function (handle) {
+      if (!handle) { return; }
+      showReloadButton();
+      return handle.queryPermission({ mode: 'read' }).then(function (perm) {
+        if (perm === 'granted') { return readAndApply(handle, true); }
+      });
+    }).catch(function () {});
+  }
+
+  function wireSourceUI() {
+    var pickBtn = el('pickBtn'); if (pickBtn) { pickBtn.addEventListener('click', pickFile); }
+    var reloadBtn = el('reloadBtn'); if (reloadBtn) { reloadBtn.addEventListener('click', reloadLast); }
+
+    var fileInput = el('fileInput');
+    if (fileInput) {
+      fileInput.addEventListener('change', function () {
+        var file = this.files && this.files[0];
+        if (!file) { return; }
+        clearError();
+        file.text().then(function (text) { applyIniText(text, file.name, file.lastModified, false); });
+        this.value = '';   // allow re-selecting the same file
+      });
+    }
+  }
+
+  // ================= bootstrap =================
+  function boot() {
+    wireSourceUI();
+    restoreCachedView();   // auto-show the last matrix from cached content
+    setupReload();         // enable one-click live reload (and silent refresh if allowed)
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();
+</script>
+</body>
+</html>
