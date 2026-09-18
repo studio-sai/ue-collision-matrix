@@ -7,6 +7,9 @@
 <style>
   /* ===== base layout ===== */
   :root {
+    /* whole-page scale factor: every length below stays authored at 1x and body zoom
+       scales the rendered result, so tuning the view size is a one-value change */
+    --ui-scale: 1.2;
     --border: #cfcfcf;
     --grid: #b3b3b3;
     --bg: #ffffff;
@@ -19,6 +22,9 @@
   }
   * { box-sizing: border-box; }
   body {
+    /* zoom (not transform: scale) so the layout box itself grows: scroll extent and
+       pointer hit-testing stay aligned with what is drawn */
+    zoom: var(--ui-scale);
     margin: 0;
     padding: 16px 50px 48px 50px;
     font-family: "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
@@ -75,6 +81,21 @@
     padding: 4px 10px 4px 8px;
     font-weight: 600;
   }
+  /* engine built-in preset rows collapse into one full-width band. Clicking the band
+     toggles .fold-builtin on the table, which hides every .builtin-row. Only rows fold:
+     the built-in columns stay so project presets keep their responses toward them. */
+  table.matrix tr.fold-row td.fold-toggle {
+    background: var(--head-bg);
+    text-align: left;
+    padding: 3px 8px;
+    font-weight: 600;
+    color: var(--muted);
+    cursor: pointer;
+    user-select: none;
+  }
+  table.matrix tr.fold-row td.fold-toggle:hover { background: #e9e9e9; }
+  table.matrix tr.fold-row .fold-caret { display: inline-block; width: 13px; }
+  table.matrix.fold-builtin tr.builtin-row { display: none; }
   table.matrix td.cell {
     position: relative;
     min-width: 30px;
@@ -304,12 +325,25 @@
     { name: 'Destructible', isTrace: false, defaultResponse: 'ECR_Block' }
   ];
 
+  // Engine built-in collision profiles (BaseEngine.ini) in declaration order. Rows for
+  // these fold into one band so the matrix can be narrowed to the project's own presets.
+  // Membership is by name, not by bCanModify, so a project profile that happens to be
+  // declared non-editable is not swept into the fold.
+  var BUILTIN_PRESETS = {
+    NoCollision: true, BlockAll: true, OverlapAll: true, BlockAllDynamic: true,
+    OverlapAllDynamic: true, IgnoreOnlyPawn: true, OverlapOnlyPawn: true, Pawn: true,
+    Spectator: true, CharacterMesh: true, PhysicsActor: true, Destructible: true,
+    InvisibleWall: true, InvisibleWallDynamic: true, Trigger: true, Ragdoll: true,
+    Vehicle: true, UI: true
+  };
+
   var QUERY_FAMILY = { QueryOnly: true, QueryAndPhysics: true, QueryAndProbe: true };
 
   // ================= module-scope model =================
   var MODEL = null;
   var PRESETS = [];
   var TRACE_CHANNELS = [];
+  var BUILTIN_FOLDED = true;   // built-in preset rows start folded; survives re-renders
 
   // ================= infra helpers =================
   function trimStr(s) { return (s || '').replace(/^\s+|\s+$/g, ''); }
@@ -578,12 +612,24 @@
     });
   }
 
+  // Fold band standing in for the built-in preset rows, spanning the whole table width.
+  // The label mirrors BUILTIN_FOLDED, so a re-render is all that is needed to update it.
+  function foldRowHtml(totalCols, count) {
+    var caret = BUILTIN_FOLDED ? '▶' : '▼';
+    var action = BUILTIN_FOLDED ? '펼치기' : '접기';
+    return '<tr class="fold-row"><td class="fold-toggle" colspan="' + totalCols + '">'
+         + '<span class="fold-caret">' + caret + '</span>'
+         + '엔진 기본 프리셋 ' + count + '개 (' + action + ')</td></tr>';
+  }
+
   // Integrated matrix: rows = every preset (ini order). Columns (left to right) = trace
   // channels, then the preset-name column (row header, a separator), then every preset.
   // Trace cells show the preset's gated trace response; object cells show the symmetric
   // effective result. The object upper triangle (row index < col index) is dimmed as the
   // redundant symmetric half. Column headers carry a data-colkey ('t'+trace / 'p'+preset)
-  // used for hover/selection addressing.
+  // used for hover/selection addressing. Built-in preset rows are tagged .builtin-row and
+  // preceded by a fold band; data-row stays the index into PRESETS either way, so folding
+  // never shifts cell addressing.
   function renderMatrix() {
     var presets = PRESETS;
     var traces = TRACE_CHANNELS;
@@ -600,9 +646,22 @@
             + '<span class="clabel">' + esc(cp.name) + '</span></span></th>';
     }
     html += '</tr></thead><tbody>';
+    var totalCols = traces.length + 1 + presets.length;
+    var builtinCount = 0;
+    for (var b = 0; b < presets.length; b++) {
+      if (BUILTIN_PRESETS[presets[b].name] === true) { builtinCount++; }
+    }
+    var foldEmitted = false;
     for (var r = 0; r < presets.length; r++) {
       var rp = presets[r];
-      html += '<tr>';
+      var isBuiltin = (BUILTIN_PRESETS[rp.name] === true);
+      // The band is emitted once, at the first built-in row, so it keeps its place even
+      // when the ini interleaves project presets among the built-ins.
+      if (isBuiltin && !foldEmitted) {
+        html += foldRowHtml(totalCols, builtinCount);
+        foldEmitted = true;
+      }
+      html += isBuiltin ? '<tr class="builtin-row">' : '<tr>';
       for (var t2 = 0; t2 < traces.length; t2++) {
         var tres = traceCellResponse(rp, traces[t2]);
         html += '<td class="cell ' + respClass(tres.response) + '" data-kind="trace" data-row="' + r + '" data-idx="' + t2 + '" data-colkey="t' + t2 + '" title="'
@@ -623,13 +682,16 @@
       html += '</tr>';
     }
     html += '</tbody>';
-    document.getElementById('matrix').innerHTML = html;
+    var table = document.getElementById('matrix');
+    table.innerHTML = html;
+    if (BUILTIN_FOLDED) { table.classList.add('fold-builtin'); }
+    else { table.classList.remove('fold-builtin'); }
   }
 
   // ================= interaction (filled T11) =================
-  function closestCell(node) {
+  function closestClass(node, cls) {
     while (node && node.nodeType === 1) {
-      if (node.classList && node.classList.contains('cell')) { return node; }
+      if (node.classList && node.classList.contains(cls)) { return node; }
       node = node.parentNode;
     }
     return null;
@@ -724,10 +786,21 @@
       + '</table>';
   }
 
+  // Fold toggle: re-render rather than flip the class in place, so the band label, the row
+  // tags and the table class stay produced by one code path. The selection is dropped
+  // because the selected cell (or its diagonal mirror) may sit in the rows being hidden.
+  function toggleBuiltinFold(table) {
+    BUILTIN_FOLDED = !BUILTIN_FOLDED;
+    clearSelection(table);
+    resetBasis();
+    renderMatrix();
+  }
+
   function bindMatrix(table) {
     if (!table) { return; }
     table.addEventListener('click', function (ev) {
-      var cell = closestCell(ev.target);
+      if (closestClass(ev.target, 'fold-toggle')) { toggleBuiltinFold(table); return; }
+      var cell = closestClass(ev.target, 'cell');
       if (!cell) { return; }
       // Re-clicking the selected cell toggles the selection off.
       if (cell.classList.contains('selected')) { clearSelection(table); resetBasis(); return; }
@@ -743,7 +816,7 @@
       if (kind === 'object') { renderObjectBasis(r, idx); } else { renderTraceBasis(r, idx); }
     });
     table.addEventListener('mouseover', function (ev) {
-      var cell = closestCell(ev.target);
+      var cell = closestClass(ev.target, 'cell');
       if (!cell) { return; }
       highlightHeaders(table, cell.getAttribute('data-row'), cell.getAttribute('data-colkey'));
     });
